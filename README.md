@@ -1,11 +1,50 @@
 # cfst-dns-updater
 
-每天凌晨自动测速选出质量最好的 Cloudflare IP，更新到你的域名 A 记录。
-跑在一台常开的低功耗设备上即可（旧手机刷 Linux、树莓派、NAS、VPS 都行），
-普通用户权限运行，不需要 sudo。
+**每天凌晨自动测速，选出质量最好的 Cloudflare IP，更新到你的域名 A 记录。**
 
-核心功能只有一件事：**让域名始终指向当前网络下质量最好的 Cloudflare IP**。
-通知推送（Bark）是可选的体验增强，不配 key 就完全静默，不影响核心功能。
+## 快速开始
+
+在一台常开 Linux 设备（旧手机刷 Linux、树莓派、NAS、VPS）上复制粘贴：
+
+```bash
+git clone https://github.com/zivan80/cfst-dns-updater.git
+cd cfst-dns-updater
+./preflight.sh    # 预检：告诉你缺什么
+./install.sh      # 安装：下载测速工具 + 写定时任务
+vim ~/cfst-dns-updater/config.env   # 填域名和 token（见下方「配置」）
+~/cfst-dns-updater/update.sh        # 手动跑一次验证，之后每天 04:00 自动
+```
+
+跑通后不用再管：每天 04:00 自动更新，可选 08:00 手机推送结果。
+前置条件、token 怎么建、原理和排障都在下面，遇到问题再往下看。
+
+## 前置条件（缺一不可）
+
+1. 一台 7x24 常开的 Linux 设备（旧手机刷 Linux、树莓派、NAS、VPS），凌晨 4 点有网
+2. Cloudflare 账号，且域名已托管在 Cloudflare
+3. 目标 A 记录已预先创建、灰云（不代理），初始值任意
+4. 能在 Cloudflare 控制台创建 API Token（下节）
+
+没有常开设备或域名不在 Cloudflare，这个项目不成立，不用往下看。
+
+## 创建 API Token
+
+Cloudflare 控制台 → 右上角头像 → My Profile → API Tokens → Create Token →
+Custom token → 权限只加一条 `Zone / DNS / Edit` → Zone Resources 只选目标域名 →
+创建并复制。**不要用 Global API Key**，单域名最小权限是本项目的安全底线。
+
+## 配置
+
+`config.env`（权限 600，不要提交到任何仓库）：
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `CF_API_TOKEN` | 是 | Cloudflare API Token。**只给一个域名、只给 DNS 编辑权限**（Zone > DNS > Edit），设备被攻破也只能改这一个域名的 DNS |
+| `ZONE_ID` | 是 | 域名 Zone ID（控制台域名概览页右栏） |
+| `RECORD_NAME` | 是 | 要更新的 A 记录，如 `cf.example.com`，需预先存在、灰云（不代理） |
+| `BARK_KEY` | 否 | Bark 设备 key，配了才有 iPhone 推送 |
+| `PREFERRED_COLO` | 否 | 第一档偏好地区码（HKG/NRT/SIN/LAX…），留空跳过第一档 |
+| `TTL` | 否 | DNS TTL 秒，默认 300 |
 
 ## 工作原理
 
@@ -26,53 +65,6 @@
 | 第三档 全球放宽 | 不限地区 | ≤5% | ≤300ms | ≥1MB/s |
 
 逐档尝试，命中即停。三档全无合格 IP 时**保留旧 DNS 不动**（宁可不换，不换差的）。
-
-## 前置条件（缺一不可）
-
-1. 一台 7x24 常开的 Linux 设备（旧手机刷 Linux、树莓派、NAS、VPS），凌晨 4 点有网
-2. Cloudflare 账号，且域名已托管在 Cloudflare
-3. 目标 A 记录已预先创建、灰云（不代理），初始值任意
-4. 能在 Cloudflare 控制台创建 API Token（下节）
-
-没有常开设备或域名不在 Cloudflare，这个项目不成立，不用往下看。
-
-## 创建 API Token
-
-Cloudflare 控制台 → 右上角头像 → My Profile → API Tokens → Create Token →
-Custom token → 权限只加一条 `Zone / DNS / Edit` → Zone Resources 只选目标域名 →
-创建并复制。**不要用 Global API Key**，单域名最小权限是本项目的安全底线。
-
-## 安装
-
-依赖：`bash`、`curl`、`python3`、`flock`、`crontab`（Debian/Ubuntu 一般自带，
-缺了 `sudo apt install curl cron util-linux python3`）。先跑 `./preflight.sh` 预检，
-它只读不改系统，会逐项告诉你缺什么；填好配置后再跑一次会验证 API 是否通。
-
-给 AI agent 部署看 [AGENT.md](AGENT.md)，含人工节点、验证标准和排障表。
-
-```bash
-git clone <this-repo> && cd cfst-dns-updater
-./install.sh          # 下载测速工具、装 crontab、生成 config.env 模板
-vim ~/cfst-dns-updater/config.env
-~/cfst-dns-updater/update.sh   # 手动跑一次验证
-```
-
-`install.sh` 按架构（arm64/amd64/armv7/armv6）下载
-[CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 固定版本，
-装到 `~/cfst-dns-updater/`，并写入两条 crontab（04:00 更新、08:00 推送）。
-
-## 配置
-
-`config.env`（权限 600，不要提交到任何仓库）：
-
-| 变量 | 必填 | 说明 |
-|---|---|---|
-| `CF_API_TOKEN` | 是 | Cloudflare API Token。**只给一个域名、只给 DNS 编辑权限**（Zone > DNS > Edit），设备被攻破也只能改这一个域名的 DNS |
-| `ZONE_ID` | 是 | 域名 Zone ID（控制台域名概览页右栏） |
-| `RECORD_NAME` | 是 | 要更新的 A 记录，如 `cf.example.com`，需预先存在、灰云（不代理） |
-| `BARK_KEY` | 否 | Bark 设备 key，配了才有 iPhone 推送 |
-| `PREFERRED_COLO` | 否 | 第一档偏好地区码（HKG/NRT/SIN/LAX…），留空跳过第一档 |
-| `TTL` | 否 | DNS TTL 秒，默认 300 |
 
 ## 可选：Bark 推送
 
