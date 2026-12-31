@@ -12,6 +12,9 @@ flock -n 9 || { echo "$(date '+%F %T') previous run still going, skip"; exit 0; 
 [ -f ./config.env ] || { echo "config.env missing, copy config.example.env first"; exit 1; }
 # shellcheck disable=SC1091
 . ./config.env
+for v in CF_API_TOKEN ZONE_ID RECORD_NAME; do
+  [ -n "${!v:-}" ] || { echo "config.env missing $v"; exit 1; }
+done
 TTL="${TTL:-300}"
 PREFERRED_COLO="${PREFERRED_COLO-HKG}"
 LOG="./cfst.log"
@@ -25,13 +28,15 @@ colo_name(){ case "$1" in HKG) echo 香港;; FRA) echo 法兰克福;; LHR) echo 
 
 first_ip(){ # $1=csv -> "ip colo latency speed" of first valid row
   python3 - "$1" <<'PY'
-import csv,sys,re
+import csv,sys,re,ipaddress
 try:
     rows=list(csv.reader(open(sys.argv[1],encoding='utf-8-sig')))
 except Exception:
     sys.exit(0)
 for r in rows[1:]:
     if r and re.fullmatch(r'(\d{1,3}\.){3}\d{1,3}', r[0].strip()):
+        try: ipaddress.IPv4Address(r[0].strip())
+        except ValueError: continue
         print(r[0].strip(), (r[6].strip() if len(r)>6 else '?'),
               (r[4].strip() if len(r)>4 else '?'), (r[5].strip() if len(r)>5 else '?'),
               (r[3].strip() if len(r)>3 else '?'))
@@ -54,7 +59,7 @@ run_tier(){ # $1=label, rest=cfst args
 # 严格档门槛: 丢包<=1% 延迟<=200ms 下载>=3MB/s; 放宽档: 丢包<=5% 延迟<=300ms 下载>=1MB/s
 # --- current DNS record (champion) ---
 API="https://api.cloudflare.com/client/v4/zones/${ZONE_ID}/dns_records"
-RESP="$(curl -s -H "Authorization: Bearer ${CF_API_TOKEN}" "${API}?type=A&name=${RECORD_NAME}")"
+RESP="$(curl -s --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${CF_API_TOKEN}" "${API}?type=A&name=${RECORD_NAME}")"
 read -r REC_ID CUR_IP < <(printf '%s' "$RESP" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
@@ -97,14 +102,14 @@ if [ -n "$CUR_IP" ] && [ "$CUR_IP" != "$NEW_IP" ]; then
     read -r _ C_COLO C_LAT C_SPD C_LOSS <<<"$CHAMP"
     log "卫冕者成绩: $CUR_IP $C_COLO 延迟${C_LAT}ms 下载${C_SPD}MB/s 丢包${C_LOSS}"
     KEEP="$(python3 - "$TIER" "$PREFERRED_COLO" "$COLO" "$LAT" "$C_COLO" "$C_LAT" "$C_SPD" "$C_LOSS" <<'PYEOF'
-import sys
+import sys,math
 tier,pref,colo,lat,c_colo,c_lat,c_spd,c_loss=sys.argv[1:9]
 try:
     lat,c_lat,c_spd=float(lat),float(c_lat),float(c_spd)
     c_loss=float(c_loss.strip('%'))/100 if '%' in c_loss else float(c_loss)
 except ValueError:
     print(""); sys.exit(0)
-strict = c_loss<=0.01 and c_lat<=200 and c_spd>=3
+strict = all(math.isfinite(x) for x in (lat,c_lat,c_spd,c_loss)) and c_loss>=0 and c_lat>0 and c_spd>=0 and c_loss<=0.01 and c_lat<=200 and c_spd>=3
 colo_ok = not (pref and tier==pref+"严格" and c_colo!=pref)
 clearly_better = lat < c_lat*0.8
 print("keep" if (strict and colo_ok and not clearly_better) else "")
@@ -128,7 +133,7 @@ if [ "$CUR_IP" = "$NEW_IP" ]; then
 fi
 
 # --- Cloudflare DNS update ---
-RESP="$(curl -s -X PATCH -H "Authorization: Bearer ${CF_API_TOKEN}" -H 'Content-Type: application/json' \
+RESP="$(curl -s --connect-timeout 10 --max-time 30 -X PATCH -H "Authorization: Bearer ${CF_API_TOKEN}" -H 'Content-Type: application/json' \
   "${API}/${REC_ID}" \
   -d "{\"type\":\"A\",\"name\":\"${RECORD_NAME}\",\"content\":\"${NEW_IP}\",\"ttl\":${TTL},\"proxied\":false}")"
 if printf '%s' "$RESP" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("success") else 1)'; then
