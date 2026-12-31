@@ -32,9 +32,9 @@ fi
 
 if [ ! -f "$DIR/config.env" ]; then
   cp "$SRC/config.example.env" "$DIR/config.env"
-  chmod 600 "$DIR/config.env"
   echo "created $DIR/config.env - edit it before first run"
 fi
+chmod 600 "$DIR/config.env"
 
 # crontab: replace our lines, keep everything else
 ( crontab -l 2>/dev/null | grep -v 'cfst-dns-updater' || true
